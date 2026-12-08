@@ -7,7 +7,7 @@ const app = express(); // Create Express application
 const server = http.createServer(app); // Create HTTP server
 const wss = new WebSocket.Server({ server }); // Create WebSocket server
 
-app.use(express.static("public")); // Serve everything inside the public folder
+app.use(express.static("Public")); // Serve everything inside the public folder
 
 const GAME_PASSWORD = "secret123"; // Password required to join the game
 
