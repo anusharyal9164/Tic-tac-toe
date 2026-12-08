@@ -1,197 +1,151 @@
 // Author: Anush Aryal
-const express = require("express"); // Import the Express framework
-const http = require("http"); // Import HTTP module for Express and WebSockets
-const WebSocket = require("ws"); // WebSocket library for real-time communication
+const express = require("express");
+const http = require("http");
+const WebSocket = require("ws");
 
-const app = express(); // Create Express application
-const server = http.createServer(app); // Create HTTP server
-const wss = new WebSocket.Server({ server }); // Create WebSocket server
+const app = express();
+const server = http.createServer(app);
+const wss = new WebSocket.Server({ server });
 
-app.use(express.static("Public")); // Serve everything inside the public folder
+// Serve the front-end files from the public folder
+app.use(express.static("Public"));
 
-const GAME_PASSWORD = "secret123"; // Password required to join the game
+// Joined users, in join order: 1st = X, 2nd = O, everyone else = Spectator
+let players = [];
+let gameState = newGame();
 
-// GAME STATE
-let gameState = {
-    board: Array(9).fill(""),
-    currentPlayer: "X",
-    winner: null
-};
+function newGame() {
+    return { board: Array(9).fill(""), currentPlayer: "X", winner: null };
+}
 
-// Track the two active players
-let players = {
-    X: null,
-    O: null
-};
+function roleFor(position) {
+    if (position === 0) return "X";
+    if (position === 1) return "O";
+    return "Spectator";
+}
 
-// SEND GAME STATE TO EVERYONE
-function broadcastState() {
-    const payload = JSON.stringify({
-        type: "state",
-        gameState
+function stateMessage() {
+    return JSON.stringify({
+        type: "gameState",
+        board: gameState.board,
+        currentPlayer: gameState.currentPlayer,
+        winner: gameState.winner,
+        spectatorCount: players.filter(p => p.role === "Spectator").length
     });
+}
 
-    // Loop through clients using a lambda expression with each client
+function broadcastState() {
+    const message = stateMessage();
     wss.clients.forEach(client => {
         if (client.readyState === WebSocket.OPEN) {
-            client.send(payload);
+            client.send(message);
         }
     });
 }
 
-// CHECK FOR WINNER
-function checkWinner(board) {
-    const lines = [
-        [0, 1, 2],
-        [3, 4, 5],
-        [6, 7, 8],
-        [0, 3, 6],
-        [1, 4, 7],
-        [2, 5, 8],
-        [0, 4, 8],
-        [2, 4, 6]
-    ];
+function sendRole(player) {
+    if (player.ws.readyState === WebSocket.OPEN) {
+        player.ws.send(JSON.stringify({
+            type: "assignedRole",
+            role: player.role,
+            username: player.name
+        }));
+    }
+}
 
-    for (const [a, b, c] of lines) {
-        if (
-            board[a] &&
-            board[a] === board[b] &&
-            board[a] === board[c]
-        ) {
-            return board[a];
+function checkWinner() {
+    const lines = [
+        [0, 1, 2], [3, 4, 5], [6, 7, 8],
+        [0, 3, 6], [1, 4, 7], [2, 5, 8],
+        [0, 4, 8], [2, 4, 6]
+    ];
+    const b = gameState.board;
+    for (const [x, y, z] of lines) {
+        if (b[x] && b[x] === b[y] && b[x] === b[z]) {
+            return b[x];
         }
     }
-
+    if (!b.includes("")) return "Draw";
     return null;
 }
 
-// Connection Event Handler
 wss.on("connection", ws => {
+    // Send the current board to the new connection right away
+    ws.send(stateMessage());
 
-    // Declare and init variables to store information about this connection
-    ws.playerName = "";
-    ws.role = "spectator";
-    ws.authenticated = false;
-
-    // Send current game state immediately
-    ws.send(JSON.stringify({ type: "state", gameState }));
-
-    // RECEIVE MESSAGE
     ws.on("message", message => {
-        const data = JSON.parse(message);
-
-        // If message type was login, verify password and process a login
-        if (data.type === "login") {
-            if (data.password !== GAME_PASSWORD) {
-                ws.send(JSON.stringify({
-                    type: "error",
-                    message: "Invalid password"
-                }));
-                return;
-            }
-
-            // If password verified, save user information
-            ws.playerName = data.name;
-            ws.authenticated = true;
-
-            if (!players.X) {
-                players.X = ws;
-                ws.role = "X";
-            } else if (!players.O) {
-                players.O = ws;
-                ws.role = "O";
-            } else {
-                ws.role = "spectator";
-            }
-
-            // Inform client of assigned role
-            ws.send(
-                JSON.stringify({
-                    type: "role",
-                    role: ws.role,
-                    name: ws.playerName
-                })
-            );
-
-            return;
-        } // End of data.type === "login"
-
-        // Ignore everything until authenticated
-        if (!ws.authenticated) {
+        let data;
+        try {
+            data = JSON.parse(message);
+        } catch (e) {
             return;
         }
 
-        // PLACE PIECE
-        if (data.type === "place") {
-            const index = data.index;
+        // JOIN
+        if (data.type === "joinGame") {
+            if (players.find(p => p.ws === ws)) return; // already joined
 
-            // Must be X or O
-            if (ws.role !== "X" && ws.role !== "O") {
-                return;
-            }
+            const name = String(data.username || "").trim().slice(0, 20) || "Player";
+            const player = { ws, name, role: roleFor(players.length) };
+            players.push(player);
 
-            // Must be player's turn
-            if (ws.role !== gameState.currentPlayer) {
-                return;
-            }
-
-            // Game already finished
-            if (gameState.winner) {
-                return;
-            }
-
-            // Cell already occupied
-            if (gameState.board[index] !== "") {
-                return;
-            }
-
-            // Place move
-            gameState.board[index] = gameState.currentPlayer;
-
-            const winner = checkWinner(gameState.board);
-
-            if (winner) {
-                gameState.winner = winner;
-            } else {
-                gameState.currentPlayer =
-                    gameState.currentPlayer === "X" ? "O" : "X";
-            }
-
+            sendRole(player);
             broadcastState();
+            return;
+        }
 
-        } // End of data.type === "place"
+        const me = players.find(p => p.ws === ws);
+        if (!me) return; // ignore everything until joined
+
+        // MOVE
+        if (data.type === "makeMove") {
+            const i = data.index;
+            if (!Number.isInteger(i) || i < 0 || i > 8) return;
+            if (me.role !== gameState.currentPlayer) return;
+            if (gameState.winner || gameState.board[i] !== "") return;
+
+            gameState.board[i] = gameState.currentPlayer;
+            gameState.winner = checkWinner();
+
+            if (!gameState.winner) {
+                gameState.currentPlayer = gameState.currentPlayer === "X" ? "O" : "X";
+            }
+            broadcastState();
+        }
 
         // RESET
-        if (data.type === "reset") {
-            gameState = {
-                board: Array(9).fill(""),
-                currentPlayer: "X",
-                winner: null
-            };
-
+        if (data.type === "resetGame") {
+            gameState = newGame();
             broadcastState();
-        }
-
-    }); // End of ws.on("message")
-
-    // CLIENT DISCONNECTS
-    ws.on("close", () => {
-        if (players.X === ws) {
-            players.X = null;
-        }
-
-        if (players.O === ws) {
-            players.O = null;
         }
     });
 
-}); // End of wss.on("connection")
+    ws.on("close", () => {
+        const index = players.findIndex(p => p.ws === ws);
+        if (index === -1) return;
 
-//START SERVER
+        const leftRole = players[index].role;
+        players.splice(index, 1);
 
-// server.listen(3000, () => {
-//     console.log("Server running on port 3000");
-// });
+        // Re-assign roles so a waiting spectator can take an open X/O seat
+        players.forEach((p, position) => {
+            const newRole = roleFor(position);
+            if (p.role !== newRole) {
+                p.role = newRole;
+                sendRole(p);
+            }
+        });
 
+        // Only restart the game if an actual player (X or O) left
+        if (leftRole !== "Spectator") {
+            gameState = newGame();
+        }
+        broadcastState();
+    });
+});
+
+// Render assigns the port through process.env.PORT; 3000 is used locally
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, "0.0.0.0", () => {console.log(`Server running on port ${PORT}`);} );
+server.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server running on port ${PORT}`);
+});
